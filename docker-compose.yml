@@ -1,0 +1,15 @@
+services:
+  db:
+    image: postgres:16
+    environment: {POSTGRES_USER: maint, POSTGRES_PASSWORD: maint, POSTGRES_DB: maintenance}
+    volumes: [pgdata:/var/lib/postgresql/data]
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://maint:maint@db:5432/maintenance
+      USE_WEBHOOK: "0"
+    ports: ["8000:8000"]
+    depends_on: [db]
+volumes:
+  pgdata:
