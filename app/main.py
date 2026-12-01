@@ -13,6 +13,7 @@ from .db import Session, engine
 from .models import Base, Task, User
 
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 tg = build_app(C.USE_WEBHOOK)
 
 
