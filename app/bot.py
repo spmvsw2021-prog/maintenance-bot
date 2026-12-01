@@ -472,6 +472,30 @@ async def on_pd(update, ctx):
     await send_pending(update, flt, int(page), edit=True)
 
 
+async def send_xlsx(update, scope):
+    async with Session() as s:
+        u = await me(s, update)
+        if not u:
+            return await not_reg(update)
+        if not S.is_mgr(u):
+            return await update.effective_message.reply_text("⛔ Managers/Admins only.")
+        bio = await S.build_xlsx(s, S.task_filter(scope))
+    await update.effective_message.reply_document(
+        document=bio, filename=f"maintenance-{scope}-{S.today():%Y%m%d}.xlsx",
+        caption=f"📥 {scope.title()} tasks (Sheet 1: Tasks · Sheet 2: Activity Log)")
+
+
+async def cmd_export(update, ctx):
+    scope = ctx.args[0].lower() if ctx.args else "all"
+    await send_xlsx(update, scope if scope in ("all", "pending", "closed") else "all")
+
+
+async def on_xl(update, ctx):
+    q = update.callback_query
+    await q.answer("Preparing Excel…")
+    await send_xlsx(update, q.data.split(":")[1])
+
+
 async def cmd_dashboard(update, ctx):
     async with Session() as s:
         u = await me(s, update)
@@ -485,9 +509,11 @@ async def cmd_dashboard(update, ctx):
              ("Waiting Vendor", k["waiting_vendor"]), ("Waiting Shutdown", k["waiting_shutdown"])]
     head = f"{'Metric':<18}{'Count':>5}"
     body = "\n".join([head, "-" * len(head)] + [f"{n:<18}{v:>5}" for n, v in items])
-    kb = None
+    rows_kb = []
     if C.BASE_URL.startswith("https"):
-        kb = Markup([[Btn("🌐 Open Web Dashboard", url=f"{C.BASE_URL}/dashboard?t={S.make_token(u.telegram_id)}")]])
+        rows_kb.append([Btn("🌐 Open Web Dashboard", url=f"{C.BASE_URL}/dashboard?t={S.make_token(u.telegram_id)}")])
+    rows_kb.append([Btn("📥 Excel: All", callback_data="xl:all"), Btn("📥 Excel: Pending", callback_data="xl:pending")])
+    kb = Markup(rows_kb)
     await update.effective_message.reply_text(f"📊 <b>Dashboard</b>\n<pre>{e(body)}</pre>", parse_mode=H, reply_markup=kb)
     await send_pending(update, "all", 0)
 
@@ -570,6 +596,8 @@ def register(app: Application):
     app.add_handler(CommandHandler(["dashboard", "weblink"], cmd_dashboard))
     app.add_handler(CommandHandler("team", cmd_team))
     app.add_handler(CommandHandler("pending", cmd_pending))
+    app.add_handler(CommandHandler("export", cmd_export))
+    app.add_handler(CallbackQueryHandler(on_xl, pattern=r"^xl:(all|pending|closed)$"))
     app.add_handler(CallbackQueryHandler(on_pd, pattern=r"^pd:(all|over):\d+$"))
     app.add_handler(CommandHandler("search", cmd_search))
     app.add_handler(CommandHandler("mytasks", show_tasks))

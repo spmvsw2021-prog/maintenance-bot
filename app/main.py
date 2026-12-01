@@ -1,9 +1,10 @@
+import datetime as dt
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select
 from telegram import BotCommand, Update
 
@@ -26,7 +27,7 @@ async def lifespan(_):
     await tg.bot.set_my_commands([
         BotCommand("start", "Register / main menu"), BotCommand("assign", "Assign a task"),
         BotCommand("mytasks", "My open tasks"), BotCommand("search", "Search task, e.g. /search MT-000125"),
-        BotCommand("dashboard", "Manager dashboard"), BotCommand("pending", "Pending tasks table (managers)"),
+        BotCommand("dashboard", "Manager dashboard"), BotCommand("pending", "Pending tasks table (managers)"), BotCommand("export", "Excel export (managers)"),
         BotCommand("team", "Team summary"),
         BotCommand("cancel", "Cancel current action")])
     if C.USE_WEBHOOK:
@@ -78,25 +79,47 @@ async def api_stats(_: User = Depends(manager)):
         return await S.stats(s)
 
 
+def _date(x):
+    if not x:
+        return None
+    try:
+        return dt.date.fromisoformat(x)
+    except ValueError:
+        raise HTTPException(400, "Dates must be YYYY-MM-DD")
+
+
+def _local(d):
+    return S.loc(d).date().isoformat() if d else None
+
+
 @app.get("/api/tasks")
 async def api_tasks(_: User = Depends(manager), status: str | None = None, assignee: str | None = None,
-                    area: str | None = None, limit: int = Query(100, le=500)):
-    q = select(Task).limit(limit)
+                    area: str | None = None, date_from: str | None = Query(None, alias="from"),
+                    date_to: str | None = Query(None, alias="to"), limit: int = Query(100, le=2000)):
+    q = select(Task).where(*S.task_filter(status, _date(date_from), _date(date_to), assignee, area))
     if status == "pending":
-        q = q.where(Task.status != "Closed").order_by(Task.target_date.nulls_last(), Task.id)
+        q = q.order_by(Task.target_date.nulls_last(), Task.id)
+    elif status == "closed":
+        q = q.order_by(Task.closure_date.desc())
     else:
         q = q.order_by(Task.id.desc())
-        if status:
-            q = q.where(Task.status == status)
-    if area:
-        q = q.where(Task.area == area)
-    if assignee:
-        q = q.where(Task.assignee.has(User.name == assignee))
     async with Session() as s:
-        rows = (await s.execute(q)).scalars().all()
+        rows = (await s.execute(q.limit(limit))).scalars().all()
     return [{"code": t.code, "title": t.title, "type": t.task_type, "area": t.area, "priority": t.priority,
              "status": t.status, "progress": t.progress, "assignee": t.assignee.name, "assigner": t.assigner.name,
-             "due": t.target_date, "closed": t.closure_date, "hours": t.actual_hours} for t in rows]
+             "created": _local(t.created_at), "due": t.target_date, "closed": _local(t.closure_date),
+             "hours": t.actual_hours} for t in rows]
+
+
+@app.get("/api/export.xlsx")
+async def api_export(_: User = Depends(manager), status: str = "all", assignee: str | None = None,
+                     area: str | None = None, date_from: str | None = Query(None, alias="from"),
+                     date_to: str | None = Query(None, alias="to")):
+    async with Session() as s:
+        bio = await S.build_xlsx(s, S.task_filter(status, _date(date_from), _date(date_to), assignee, area))
+    name = f"maintenance-tasks-{S.today():%Y%m%d}.xlsx"
+    return StreamingResponse(bio, headers={"Content-Disposition": f'attachment; filename="{name}"'},
+                             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 @app.get("/api/tasks/{code}")
