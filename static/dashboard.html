@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maintenance Dashboard</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<style>
+  body{background:#f4f6fa}
+  .kpi{border:0;border-radius:14px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+  .kpi .v{font-size:2rem;font-weight:700;line-height:1}
+  .kpi .l{font-size:.8rem;color:#6c757d;text-transform:uppercase;letter-spacing:.04em}
+  .card{border:0;border-radius:14px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+  .chart-box{position:relative;height:260px}
+</style>
+</head>
+<body>
+<nav class="navbar navbar-dark bg-dark mb-3"><div class="container-fluid">
+  <span class="navbar-brand mb-0 h6">🔧 Maintenance Work Dashboard</span>
+  <small class="text-secondary" id="stamp"></small>
+</div></nav>
+
+<div class="container-fluid pb-4">
+  <div id="err" class="alert alert-danger d-none"></div>
+  <div class="row g-3 mb-3" id="kpis"></div>
+  <div class="row g-3 mb-3" id="kpis2"></div>
+
+  <div class="row g-3">
+    <div class="col-12 col-lg-6"><div class="card p-3"><h6>Engineer-wise Open Tasks</h6><div class="chart-box"><canvas id="c1"></canvas></div></div></div>
+    <div class="col-12 col-lg-6"><div class="card p-3"><h6>Monthly Closure Trend</h6><div class="chart-box"><canvas id="c4"></canvas></div></div></div>
+    <div class="col-12 col-md-6"><div class="card p-3"><h6>Area-wise Tasks</h6><div class="chart-box"><canvas id="c2"></canvas></div></div></div>
+    <div class="col-12 col-md-6"><div class="card p-3"><h6>Task Type Distribution</h6><div class="chart-box"><canvas id="c3"></canvas></div></div></div>
+    <div class="col-12 col-lg-7"><div class="card p-3"><h6>⚠️ Overdue Tasks</h6>
+      <div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th>ID</th><th>Task</th><th>Owner</th><th>Due</th><th>Status</th></tr></thead><tbody id="od"></tbody></table></div></div></div>
+    <div class="col-12 col-lg-5"><div class="card p-3"><h6>👥 Team</h6>
+      <div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th>Engineer</th><th>Open</th><th>In Prog.</th><th>Closed (mo)</th></tr></thead><tbody id="tm"></tbody></table></div></div></div>
+  </div>
+</div>
+
+<script>
+const T = new URLSearchParams(location.search).get('t') || sessionStorage.getItem('t') || '';
+sessionStorage.setItem('t', T);
+const PAL = ['#0d6efd','#198754','#fd7e14','#6f42c1','#dc3545','#20c997','#ffc107','#0dcaf0','#6c757d','#d63384'];
+const charts = {};
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function kpi(label, v, color){return `<div class="col-6 col-md-3"><div class="card kpi p-3"><div class="v text-${color}">${v}</div><div class="l mt-1">${label}</div></div></div>`}
+
+function draw(id, type, data, opts={}){
+  const labels = data.map(d=>d.label), values = data.map(d=>d.count);
+  if(charts[id]) charts[id].destroy();
+  const pie = type==='doughnut';
+  charts[id] = new Chart(document.getElementById(id), {
+    type, data:{labels, datasets:[{data:values, backgroundColor: pie?PAL:'#0d6efd', borderColor:'#0d6efd', tension:.3, fill:false}]},
+    options:{responsive:true, maintainAspectRatio:false, plugins:{legend:{display:pie, position:'bottom'}},
+             scales: pie?{}:{y:{beginAtZero:true, ticks:{precision:0}}}, ...opts}
+  });
+}
+
+async function load(){
+  try{
+    const r = await fetch('/api/stats?t='+encodeURIComponent(T));
+    if(!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const d = await r.json(), k = d.kpis;
+    document.getElementById('err').classList.add('d-none');
+    document.getElementById('kpis').innerHTML = kpi('Open Tasks',k.open,'primary')+kpi('Closed Tasks',k.closed,'success')+kpi('Due Today',k.due_today,'warning')+kpi('Overdue',k.overdue,'danger');
+    document.getElementById('kpis2').innerHTML = kpi('In Progress',k.in_progress,'info')+kpi('Waiting Material',k.waiting_material,'secondary')+kpi('Waiting Vendor',k.waiting_vendor,'secondary')+kpi('Waiting Shutdown',k.waiting_shutdown,'secondary');
+    draw('c1','bar',d.engineers,{indexAxis:'y'}); draw('c2','doughnut',d.areas); draw('c3','doughnut',d.types); draw('c4','line',d.monthly);
+    document.getElementById('od').innerHTML = d.overdue.map(o=>`<tr><td class="text-nowrap">${o.code}</td><td>${esc(o.title)}</td><td>${esc(o.assignee)}</td><td class="text-nowrap text-danger">${o.due}</td><td>${o.status}</td></tr>`).join('') || '<tr><td colspan="5" class="text-muted">None 🎉</td></tr>';
+    document.getElementById('tm').innerHTML = d.team.map(m=>`<tr><td>${esc(m.name)}</td><td>${m.open}</td><td>${m.in_progress}</td><td>${m.closed_month}</td></tr>`).join('');
+    document.getElementById('stamp').textContent = 'Updated ' + new Date().toLocaleTimeString();
+  }catch(e){
+    const el = document.getElementById('err'); el.textContent = e.message; el.classList.remove('d-none');
+  }
+}
+load(); setInterval(load, 60000);
+</script>
+</body>
+</html>
