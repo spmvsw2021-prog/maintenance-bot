@@ -26,6 +26,22 @@
   <div class="row g-3 mb-3" id="kpis"></div>
   <div class="row g-3 mb-3" id="kpis2"></div>
 
+  <div class="card p-3 mb-3">
+    <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+      <h6 class="mb-0 me-auto">📋 Pending Tasks <span class="badge text-bg-secondary" id="pcount">0</span></h6>
+      <select id="fstat" class="form-select form-select-sm w-auto"><option value="">All pending</option><option value="overdue">Overdue</option><option>Open</option><option>In Progress</option><option>Waiting Material</option><option>Waiting Vendor</option><option>Waiting Shutdown</option></select>
+      <select id="feng" class="form-select form-select-sm w-auto"><option value="">All engineers</option></select>
+      <select id="farea" class="form-select form-select-sm w-auto"><option value="">All areas</option></select>
+      <input id="fq" class="form-control form-control-sm w-auto" placeholder="Search...">
+    </div>
+    <div class="table-responsive" style="max-height:480px">
+      <table class="table table-sm table-hover align-middle mb-0">
+        <thead class="table-light sticky-top"><tr><th>ID</th><th>Task</th><th>Area</th><th>Type</th><th>Owner</th><th>Priority</th><th>Due</th><th>Status</th><th>%</th></tr></thead>
+        <tbody id="pt"></tbody>
+      </table>
+    </div>
+  </div>
+
   <div class="row g-3">
     <div class="col-12 col-lg-6"><div class="card p-3"><h6>Engineer-wise Open Tasks</h6><div class="chart-box"><canvas id="c1"></canvas></div></div></div>
     <div class="col-12 col-lg-6"><div class="card p-3"><h6>Monthly Closure Trend</h6><div class="chart-box"><canvas id="c4"></canvas></div></div></div>
@@ -58,6 +74,30 @@ function draw(id, type, data, opts={}){
   });
 }
 
+let PEND = [];
+const $ = id => document.getElementById(id);
+const _d = new Date(), TODAY = _d.getFullYear() + '-' + String(_d.getMonth() + 1).padStart(2, '0') + '-' + String(_d.getDate()).padStart(2, '0');
+const PCOL = {Critical: 'danger', High: 'warning', Medium: 'info', Low: 'success'};
+function fillSel(id, vals){
+  const el = $(id), cur = el.value, first = el.options[0].outerHTML;
+  el.innerHTML = first + vals.map(v => `<option>${esc(v)}</option>`).join('');
+  el.value = cur;
+}
+function renderPending(){
+  const st = $('fstat').value, en = $('feng').value, ar = $('farea').value, q = $('fq').value.toLowerCase();
+  const rows = PEND.filter(t =>
+    (!st || (st === 'overdue' ? (t.due && t.due < TODAY) : t.status === st)) &&
+    (!en || t.assignee === en) && (!ar || t.area === ar) &&
+    (!q || (t.code + ' ' + t.title + ' ' + t.assignee).toLowerCase().includes(q)));
+  $('pcount').textContent = rows.length;
+  $('pt').innerHTML = rows.map(t => {
+    const late = t.due && t.due < TODAY;
+    return `<tr><td class="text-nowrap">${t.code}</td><td style="min-width:180px">${esc(t.title)}</td><td>${t.area}</td><td>${t.type}</td><td class="text-nowrap">${esc(t.assignee)}</td><td><span class="badge text-bg-${PCOL[t.priority]}">${t.priority}</span></td><td class="text-nowrap ${late ? 'text-danger fw-semibold' : ''}">${t.due || '-'}${late ? ' ⚠' : ''}</td><td class="text-nowrap">${t.status}</td><td>${t.progress}%</td></tr>`;
+  }).join('') || '<tr><td colspan="9" class="text-muted">No tasks 🎉</td></tr>';
+}
+['fstat', 'feng', 'farea'].forEach(id => $(id).addEventListener('change', renderPending));
+$('fq').addEventListener('input', renderPending);
+
 async function load(){
   try{
     const r = await fetch('/api/stats?t='+encodeURIComponent(T));
@@ -69,6 +109,13 @@ async function load(){
     draw('c1','bar',d.engineers,{indexAxis:'y'}); draw('c2','doughnut',d.areas); draw('c3','doughnut',d.types); draw('c4','line',d.monthly);
     document.getElementById('od').innerHTML = d.overdue.map(o=>`<tr><td class="text-nowrap">${o.code}</td><td>${esc(o.title)}</td><td>${esc(o.assignee)}</td><td class="text-nowrap text-danger">${o.due}</td><td>${o.status}</td></tr>`).join('') || '<tr><td colspan="5" class="text-muted">None 🎉</td></tr>';
     document.getElementById('tm').innerHTML = d.team.map(m=>`<tr><td>${esc(m.name)}</td><td>${m.open}</td><td>${m.in_progress}</td><td>${m.closed_month}</td></tr>`).join('');
+    const r2 = await fetch('/api/tasks?status=pending&limit=500&t=' + encodeURIComponent(T));
+    if(r2.ok){
+      PEND = await r2.json();
+      fillSel('feng', [...new Set(PEND.map(t => t.assignee))].sort());
+      fillSel('farea', [...new Set(PEND.map(t => t.area))].sort());
+      renderPending();
+    }
     document.getElementById('stamp').textContent = 'Updated ' + new Date().toLocaleTimeString();
   }catch(e){
     const el = document.getElementById('err'); el.textContent = e.message; el.classList.remove('d-none');
