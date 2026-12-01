@@ -13,7 +13,7 @@ from .db import Session, engine
 from .models import Base, Task, User
 
 logging.basicConfig(level=logging.INFO)
-logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpx").setLevel(logging.WARNING)  # keep bot token out of logs
 tg = build_app(C.USE_WEBHOOK)
 
 
@@ -26,7 +26,8 @@ async def lifespan(_):
     await tg.bot.set_my_commands([
         BotCommand("start", "Register / main menu"), BotCommand("assign", "Assign a task"),
         BotCommand("mytasks", "My open tasks"), BotCommand("search", "Search task, e.g. /search MT-000125"),
-        BotCommand("dashboard", "Manager dashboard"), BotCommand("team", "Team summary"),
+        BotCommand("dashboard", "Manager dashboard"), BotCommand("pending", "Pending tasks table (managers)"),
+        BotCommand("team", "Team summary"),
         BotCommand("cancel", "Cancel current action")])
     if C.USE_WEBHOOK:
         await tg.bot.set_webhook(f"{C.BASE_URL}/telegram/{C.WEBHOOK_SECRET}", drop_pending_updates=True)
@@ -80,9 +81,13 @@ async def api_stats(_: User = Depends(manager)):
 @app.get("/api/tasks")
 async def api_tasks(_: User = Depends(manager), status: str | None = None, assignee: str | None = None,
                     area: str | None = None, limit: int = Query(100, le=500)):
-    q = select(Task).order_by(Task.id.desc()).limit(limit)
-    if status:
-        q = q.where(Task.status == status)
+    q = select(Task).limit(limit)
+    if status == "pending":
+        q = q.where(Task.status != "Closed").order_by(Task.target_date.nulls_last(), Task.id)
+    else:
+        q = q.order_by(Task.id.desc())
+        if status:
+            q = q.where(Task.status == status)
     if area:
         q = q.where(Task.area == area)
     if assignee:

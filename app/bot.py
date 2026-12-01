@@ -393,6 +393,85 @@ async def cmd_search(update, ctx):
 
 
 # ───────────── dashboards ─────────────
+STAT = {"Open": "O", "In Progress": "IP", "Waiting Material": "WM", "Waiting Vendor": "WV", "Waiting Shutdown": "WS"}
+PR = {"Critical": "C", "High": "H", "Medium": "M", "Low": "L"}
+PAGE = 15
+
+
+def clip(s, n):
+    s = (s or "").replace("\n", " ")
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def pending_table(rows):
+    today = S.today()
+    head = f"{'ID':<6} {'Task':<14} {'Owner':<8} {'Due':<7} P St"
+    lines = [head, "-" * len(head)]
+    for t in rows:
+        due = t.target_date.strftime("%d-%b") if t.target_date else "-"
+        if t.target_date and t.target_date < today:
+            due += "!"
+        owner = clip((t.assignee.name.split() or ["?"])[0], 8)
+        lines.append(f"{t.id:06d} {clip(t.title, 14):<14} {owner:<8} {due:<7} {PR[t.priority]} {STAT[t.status]}")
+    return "<pre>" + e("\n".join(lines)) + "</pre>"
+
+
+async def pending_page(s, flt, page):
+    conds = [Task.status != "Closed"]
+    if flt == "over":
+        conds.append(Task.target_date < S.today())
+    total = (await s.execute(select(func.count()).select_from(Task).where(*conds))).scalar_one()
+    rows = (await s.execute(select(Task).where(*conds).order_by(Task.target_date.nulls_last(), Task.id)
+                            .limit(PAGE).offset(page * PAGE))).scalars().all()
+    return rows, total
+
+
+def pending_view(rows, total, flt, page):
+    pages = max(1, -(-total // PAGE))
+    title = "⚠️ <b>Overdue Tasks</b>" if flt == "over" else "📋 <b>Pending Tasks</b>"
+    body = pending_table(rows) if rows else "\n🎉 Nothing here.\n"
+    legend = "<i>Codes: O=Open IP=In Progress WM/WV/WS=Waiting Material/Vendor/Shutdown · P=C/H/M/L priority · ! = overdue</i>"
+    text = f"{title} — {total} (page {page + 1}/{pages})\n{body}{legend}"
+    nav = []
+    if page > 0:
+        nav.append(Btn("◀ Prev", callback_data=f"pd:{flt}:{page - 1}"))
+    if page + 1 < pages:
+        nav.append(Btn("Next ▶", callback_data=f"pd:{flt}:{page + 1}"))
+    other = ("over", "⚠️ Overdue only") if flt == "all" else ("all", "📋 All pending")
+    kb = Markup(([nav] if nav else []) + [[Btn(other[1], callback_data=f"pd:{other[0]}:0")]])
+    return text, kb
+
+
+async def send_pending(update, flt="all", page=0, edit=False):
+    async with Session() as s:
+        u = await me(s, update)
+        if not u:
+            return await not_reg(update)
+        if not S.is_mgr(u):
+            return await update.effective_message.reply_text("⛔ Managers/Admins only.")
+        rows, total = await pending_page(s, flt, page)
+    text, kb = pending_view(rows, total, flt, page)
+    if edit:
+        try:
+            await update.callback_query.edit_message_text(text, parse_mode=H, reply_markup=kb)
+        except Exception as ex:
+            log.info("edit skipped: %s", ex)
+    else:
+        await update.effective_message.reply_text(text, parse_mode=H, reply_markup=kb)
+
+
+async def cmd_pending(update, ctx):
+    flt = "over" if ctx.args and ctx.args[0].lower().startswith("over") else "all"
+    await send_pending(update, flt, 0)
+
+
+async def on_pd(update, ctx):
+    q = update.callback_query
+    _, flt, page = q.data.split(":")
+    await q.answer()
+    await send_pending(update, flt, int(page), edit=True)
+
+
 async def cmd_dashboard(update, ctx):
     async with Session() as s:
         u = await me(s, update)
@@ -401,14 +480,16 @@ async def cmd_dashboard(update, ctx):
         if not S.is_mgr(u):
             return await update.effective_message.reply_text("⛔ Dashboard is for Managers/Admins. Use 📋 My Tasks.")
         k = await S.kpis(s)
-    text = (f"📊 <b>Dashboard</b>\n\n📂 Open Tasks: <b>{k['open']}</b>\n▶ In Progress: <b>{k['in_progress']}</b>\n"
-            f"✅ Closed: <b>{k['closed']}</b>\n📅 Due Today: <b>{k['due_today']}</b>\n⚠️ Overdue: <b>{k['overdue']}</b>\n"
-            f"📦 Waiting Material: <b>{k['waiting_material']}</b>\n🏭 Waiting Vendor: <b>{k['waiting_vendor']}</b>\n"
-            f"🛑 Waiting Shutdown: <b>{k['waiting_shutdown']}</b>")
+    items = [("Open Tasks", k["open"]), ("In Progress", k["in_progress"]), ("Closed", k["closed"]),
+             ("Due Today", k["due_today"]), ("Overdue", k["overdue"]), ("Waiting Material", k["waiting_material"]),
+             ("Waiting Vendor", k["waiting_vendor"]), ("Waiting Shutdown", k["waiting_shutdown"])]
+    head = f"{'Metric':<18}{'Count':>5}"
+    body = "\n".join([head, "-" * len(head)] + [f"{n:<18}{v:>5}" for n, v in items])
     kb = None
     if C.BASE_URL.startswith("https"):
         kb = Markup([[Btn("🌐 Open Web Dashboard", url=f"{C.BASE_URL}/dashboard?t={S.make_token(u.telegram_id)}")]])
-    await update.effective_message.reply_text(text, parse_mode=H, reply_markup=kb)
+    await update.effective_message.reply_text(f"📊 <b>Dashboard</b>\n<pre>{e(body)}</pre>", parse_mode=H, reply_markup=kb)
+    await send_pending(update, "all", 0)
 
 
 async def cmd_team(update, ctx):
@@ -419,8 +500,10 @@ async def cmd_team(update, ctx):
         if not S.is_mgr(u):
             return await update.message.reply_text("⛔ Managers/Admins only.")
         rows = await S.team(s)
-    lines = [f"👤 <b>{e(r['name'])}</b>\n   Open {r['open']} · In Progress {r['in_progress']} · Closed (month) {r['closed_month']}" for r in rows]
-    await update.message.reply_text("👥 <b>Team</b>\n\n" + "\n".join(lines), parse_mode=H)
+    head = f"{'Engineer':<12}{'Open':>5}{'IP':>4}{'Done/mo':>8}"
+    lines = [head, "-" * len(head)] + [f"{clip(r['name'], 11):<12}{r['open']:>5}{r['in_progress']:>4}{r['closed_month']:>8}" for r in rows]
+    await update.message.reply_text("👥 <b>Team</b>\n<pre>" + e("\n".join(lines)) +
+                                    "</pre><i>Open = all unclosed · IP = In Progress · Done/mo = closed this month</i>", parse_mode=H)
 
 
 # ───────────── free text ─────────────
@@ -486,6 +569,8 @@ def register(app: Application):
     app.add_handler(CommandHandler("setrole", cmd_setrole))
     app.add_handler(CommandHandler(["dashboard", "weblink"], cmd_dashboard))
     app.add_handler(CommandHandler("team", cmd_team))
+    app.add_handler(CommandHandler("pending", cmd_pending))
+    app.add_handler(CallbackQueryHandler(on_pd, pattern=r"^pd:(all|over):\d+$"))
     app.add_handler(CommandHandler("search", cmd_search))
     app.add_handler(CommandHandler("mytasks", show_tasks))
     app.add_handler(MessageHandler(filters.Regex(r"^(📋 My Tasks|✏ Update Task|✅ Close Task)$"), show_tasks))
